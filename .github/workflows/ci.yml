@@ -58,7 +58,7 @@ jobs:
           mkdir -p assets
           BASE_URL="https://github.com/${ASSETS_REPO}/releases/latest/download"
   
-          for f in videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz; do
+          for f in videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz harness-patches.tar.gz.gpg; do
             echo "=== Downloading $f ==="
             curl -fSL --retry 5 --retry-delay 5 --retry-all-errors -C - \
               -o "assets/$f" "$BASE_URL/$f"
@@ -80,7 +80,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: golden-gen-assets
-          path: assets/*.tar.gz
+          path: |
+            assets/*.tar.gz
+            assets/*.gpg
           retention-days: 1
 
 
@@ -860,6 +862,36 @@ jobs:
           name: golden-gen-assets
           path: assets
 
+      - name: Decrypt harness patches
+        env:
+          PASSPHRASE: ${{ secrets.HARNESS_PATCHES_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p harness-patches
+          gpg --batch --yes --quiet --pinentry-mode loopback \
+              --passphrase "$PASSPHRASE" \
+              -o harness-patches.tar.gz -d assets/harness-patches.tar.gz.gpg
+          tar -xzf harness-patches.tar.gz -C harness-patches
+          rm -f harness-patches.tar.gz assets/harness-patches.tar.gz.gpg
+          echo "[OK] $(ls harness-patches/*.patch | wc -l) patches:"
+          ls harness-patches
+
+      - name: Apply harness patches
+        run: |
+          set -euo pipefail
+          git -C "$HARNESS_DIR" config user.name  "ci"
+          git -C "$HARNESS_DIR" config user.email "ci@localhost"
+          for p in $(ls harness-patches/*.patch | sort); do
+            echo "=== Applying $p ==="
+            if ! git -C "$HARNESS_DIR" am --3way "$(pwd)/$p"; then
+              echo "::error::Patch failed: $p"
+              git -C "$HARNESS_DIR" am --abort || true
+              exit 1
+            fi
+          done
+          echo "[OK] Patched harness:"
+          git -C "$HARNESS_DIR" log --oneline -14
+
       - name: Extract assets
         run: |
           set -euo pipefail
@@ -1172,8 +1204,7 @@ jobs:
       - name: Clone test-harness
         run: |
           set -euo pipefail
-
-          git clone \
+          git clone -c core.autocrlf=false \
             "${{ secrets.HARNESS_REPO_URL }}" \
             "$HARNESS_DIR"
 
@@ -1206,6 +1237,36 @@ jobs:
         with:
           name: golden-gen-assets
           path: assets
+
+      - name: Decrypt harness patches
+        env:
+          PASSPHRASE: ${{ secrets.HARNESS_PATCHES_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p harness-patches
+          gpg --batch --yes --quiet --pinentry-mode loopback \
+              --passphrase "$PASSPHRASE" \
+              -o harness-patches.tar.gz -d assets/harness-patches.tar.gz.gpg
+          tar -xzf harness-patches.tar.gz -C harness-patches
+          rm -f harness-patches.tar.gz assets/harness-patches.tar.gz.gpg
+          echo "[OK] $(ls harness-patches/*.patch | wc -l) patches:"
+          ls harness-patches
+
+      - name: Apply harness patches
+        run: |
+          set -euo pipefail
+          git -C "$HARNESS_DIR" config user.name  "ci"
+          git -C "$HARNESS_DIR" config user.email "ci@localhost"
+          for p in $(ls harness-patches/*.patch | sort); do
+            echo "=== Applying $p ==="
+            if ! git -C "$HARNESS_DIR" am --3way "$(pwd)/$p"; then
+              echo "::error::Patch failed: $p"
+              git -C "$HARNESS_DIR" am --abort || true
+              exit 1
+            fi
+          done
+          echo "[OK] Patched harness:"
+          git -C "$HARNESS_DIR" log --oneline -14
 
       - name: Extract assets
         run: |
