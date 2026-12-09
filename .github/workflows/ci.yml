@@ -453,6 +453,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Apply CMake 4.5 NASM fix if missing
+        shell: bash
+        env:
+          NASM_FIX: d0420c7d9e3ff6a51170824e9f02ed70d1a5c7d5
+        run: |
+          set -euo pipefail
+          if git merge-base --is-ancestor "$NASM_FIX" HEAD; then
+            echo "[OK] NASM fix already in this commit"
+          else
+            echo "[INFO] Applying NASM fix $NASM_FIX (CMake-only change)"
+            git -c user.name=ci -c user.email=ci@localhost cherry-pick --no-commit "$NASM_FIX"
+            git status --short
+          fi
+          
       - name: Verify x265 commit
         shell: bash
         run: |
@@ -659,6 +673,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Apply CMake 4.5 NASM fix if missing
+        shell: bash
+        env:
+          NASM_FIX: d0420c7d9e3ff6a51170824e9f02ed70d1a5c7d5
+        run: |
+          set -euo pipefail
+          if git merge-base --is-ancestor "$NASM_FIX" HEAD; then
+            echo "[OK] NASM fix already in this commit"
+          else
+            echo "[INFO] Applying NASM fix $NASM_FIX (CMake-only change)"
+            git -c user.name=ci -c user.email=ci@localhost cherry-pick --no-commit "$NASM_FIX"
+            git status --short
+          fi
+          
       - name: Install sccache
         shell: pwsh
         env:
