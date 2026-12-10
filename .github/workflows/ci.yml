@@ -79,9 +79,9 @@ jobs:
             gzip -t "$f"
           done
           echo "=== goldens-linux.tar.gz (first entries) ==="
-          tar -tzf assets/goldens-linux.tar.gz | head -5
+          tar -tzf assets/goldens-linux.tar.gz | head -5 || true
           echo "=== goldens-windows.tar.gz (first entries) ==="
-          tar -tzf assets/goldens-windows.tar.gz | head -5
+          tar -tzf assets/goldens-windows.tar.gz | head -5 || true
           ls -lh assets/
 
       - name: Upload assets artifact
