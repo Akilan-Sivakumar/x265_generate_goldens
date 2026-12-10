@@ -1,8 +1,15 @@
 name: X265 Golden Regeneration
 
-# Manually triggered. Builds x265 at a pinned commit, runs the smoke-test
-# harness with an EMPTY golden directory, generates fresh goldens, and
-# packages the result as goldens-linux.tar.gz / goldens-windows.tar.gz.
+# Manually triggered. Builds x265 at a pinned commit, seeds the golden
+# directory with the CURRENT release goldens, applies the local harness
+# patches, and runs the smoke-test harness:
+#   - existing golden that matches          -> test passes, golden unchanged
+#   - mismatch credited to an output-changing
+#     commit in the (patched) harness list  -> new golden written
+#   - mismatch with no commit taking credit -> test fails, old golden kept
+#   - no golden yet                          -> golden created
+# The result is packaged as goldens-linux.tar.gz / goldens-windows.tar.gz,
+# together with a list of golden files that are new or changed.
 
 on:
   workflow_dispatch:
@@ -27,6 +34,9 @@ permissions:
 env:
   DEBIAN_FRONTEND: noninteractive
   X265_COMMIT: ${{ github.event.inputs.commit_sha }}
+  # CMake 4.5 (windows-2025 image) breaks NASM flags on x265 commits older
+  # than this fix. It is a CMake-only change, applied without committing.
+  NASM_FIX: d0420c7d9e3ff6a51170824e9f02ed70d1a5c7d5
 
 defaults:
   run:
@@ -35,47 +45,45 @@ defaults:
 jobs:
 
   # ───────────────────────────────────────────────────────────────────────
-  # Prepare smoke-test assets.
-  #
-  # Goldens are deliberately NOT downloaded because the golden directory
-  # must start empty so that the harness generates fresh goldens.
+  # Prepare smoke-test assets, existing goldens and encrypted harness patches.
   # ───────────────────────────────────────────────────────────────────────
   prep-assets:
-    name: "Prepare Assets (no goldens)"
+    name: "Prepare Assets"
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-  
+
     permissions:
       contents: read
-  
+
     env:
       ASSETS_REPO: "Akilan-Sivakumar/x265_CI_test_assets"
-  
+
     steps:
-      - name: "Download smoke assets from release (excluding goldens)"
+      - name: "Download smoke assets and existing goldens from release"
         run: |
           set -euo pipefail
           mkdir -p assets
           BASE_URL="https://github.com/${ASSETS_REPO}/releases/latest/download"
-  
-          for f in videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz harness-patches.tar.gz.gpg; do
+
+          for f in videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz goldens-linux.tar.gz goldens-windows.tar.gz harness-patches.tar.gz.gpg; do
             echo "=== Downloading $f ==="
             curl -fSL --retry 5 --retry-delay 5 --retry-all-errors -C - \
               -o "assets/$f" "$BASE_URL/$f"
             echo "[OK] $f downloaded"
           done
-  
-          echo "[INFO] Skipped goldens-linux.tar.gz / goldens-windows.tar.gz"
-          echo "[INFO] Golden directory will start empty."
-  
+
       - name: "Validate archive integrity"
         run: |
           set -euo pipefail
           for f in assets/*.tar.gz; do
             gzip -t "$f"
           done
+          echo "=== goldens-linux.tar.gz (first entries) ==="
+          tar -tzf assets/goldens-linux.tar.gz | head -5
+          echo "=== goldens-windows.tar.gz (first entries) ==="
+          tar -tzf assets/goldens-windows.tar.gz | head -5
           ls -lh assets/
-  
+
       - name: Upload assets artifact
         uses: actions/upload-artifact@v7
         with:
@@ -453,20 +461,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Apply CMake 4.5 NASM fix if missing
-        shell: bash
-        env:
-          NASM_FIX: d0420c7d9e3ff6a51170824e9f02ed70d1a5c7d5
-        run: |
-          set -euo pipefail
-          if git merge-base --is-ancestor "$NASM_FIX" HEAD; then
-            echo "[OK] NASM fix already in this commit"
-          else
-            echo "[INFO] Applying NASM fix $NASM_FIX (CMake-only change)"
-            git -c user.name=ci -c user.email=ci@localhost cherry-pick --no-commit "$NASM_FIX"
-            git status --short
-          fi
-          
       - name: Verify x265 commit
         shell: bash
         run: |
@@ -486,6 +480,18 @@ jobs:
           echo "[OK] x265 at commit:"
           git log -1 --oneline
 
+      - name: Apply CMake 4.5 NASM fix if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git merge-base --is-ancestor "$NASM_FIX" HEAD; then
+            echo "[OK] NASM fix already in this commit"
+          else
+            echo "[INFO] Applying NASM fix $NASM_FIX (CMake-only change, not committed)"
+            git -c user.name=ci -c user.email=ci@localhost cherry-pick --no-commit "$NASM_FIX"
+            git status --short
+          fi
+
       - name: Cache sccache
         uses: actions/cache@v5
         with:
@@ -501,9 +507,17 @@ jobs:
         run: |
           $url = "https://github.com/mozilla/sccache/releases/download/v$($env:SCCACHE_VERSION)/sccache-v$($env:SCCACHE_VERSION)-x86_64-pc-windows-msvc.tar.gz"
 
-          Invoke-WebRequest `
-            -Uri $url `
-            -OutFile sccache.tar.gz
+          # Retry: GitHub release downloads sometimes fail with "jwt:expired".
+          for ($i = 1; $i -le 5; $i++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile sccache.tar.gz -ErrorAction Stop
+              break
+            } catch {
+              if ($i -eq 5) { throw }
+              Write-Host "Download attempt $i failed: $($_.Exception.Message). Retrying..."
+              Start-Sleep -Seconds (5 * $i)
+            }
+          }
 
           tar -xzf sccache.tar.gz
 
@@ -545,6 +559,7 @@ jobs:
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
           cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\8bit -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\8bit --config ${{ matrix.config }} -j"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\8bit\${{ matrix.config }}\x265.exe" --version
 
@@ -561,6 +576,7 @@ jobs:
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
           cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\10bit -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\10bit --config ${{ matrix.config }} -j"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\10bit\${{ matrix.config }}\x265.exe" --version
 
@@ -577,6 +593,7 @@ jobs:
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
           cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\12bit -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\12bit --config ${{ matrix.config }} -j"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\12bit\${{ matrix.config }}\x265.exe" --version
 
@@ -593,6 +610,7 @@ jobs:
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
           cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\12bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\12bit --config Release -j"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build multilib 10-bit component
         if: matrix.variant == 'multilib-10bit-component'
@@ -607,6 +625,7 @@ jobs:
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
           cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\10bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\10bit --config Release -j"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload 8-bit artifact
         if: matrix.variant == '8bit'
@@ -675,18 +694,16 @@ jobs:
 
       - name: Apply CMake 4.5 NASM fix if missing
         shell: bash
-        env:
-          NASM_FIX: d0420c7d9e3ff6a51170824e9f02ed70d1a5c7d5
         run: |
           set -euo pipefail
           if git merge-base --is-ancestor "$NASM_FIX" HEAD; then
             echo "[OK] NASM fix already in this commit"
           else
-            echo "[INFO] Applying NASM fix $NASM_FIX (CMake-only change)"
+            echo "[INFO] Applying NASM fix $NASM_FIX (CMake-only change, not committed)"
             git -c user.name=ci -c user.email=ci@localhost cherry-pick --no-commit "$NASM_FIX"
             git status --short
           fi
-          
+
       - name: Install sccache
         shell: pwsh
         env:
@@ -694,9 +711,17 @@ jobs:
         run: |
           $url = "https://github.com/mozilla/sccache/releases/download/v$($env:SCCACHE_VERSION)/sccache-v$($env:SCCACHE_VERSION)-x86_64-pc-windows-msvc.tar.gz"
 
-          Invoke-WebRequest `
-            -Uri $url `
-            -OutFile sccache.tar.gz
+          # Retry: GitHub release downloads sometimes fail with "jwt:expired".
+          for ($i = 1; $i -le 5; $i++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile sccache.tar.gz -ErrorAction Stop
+              break
+            } catch {
+              if ($i -eq 5) { throw }
+              Write-Host "Download attempt $i failed: $($_.Exception.Message). Retrying..."
+              Start-Sleep -Seconds (5 * $i)
+            }
+          }
 
           tar -xzf sccache.tar.gz
 
@@ -774,6 +799,7 @@ jobs:
           "@ | Set-Content $cacheFile
 
           cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\8bit -C build\multilib\8bit\init.cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=ON -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\8bit --config Release -j"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\multilib\8bit\Release\x265.exe" --version
 
@@ -849,8 +875,7 @@ jobs:
             "$TEMP_DIR" \
             "$COREDUMP_DIR"
 
-          echo "[OK] Golden dir is empty:"
-          find "$GOLDEN_DIR" -mindepth 1 -maxdepth 1 -print | wc -l
+          echo "[OK] Directories created."
 
       - name: Clone test-harness
         run: |
@@ -946,6 +971,17 @@ jobs:
 
           chmod +x "$DECODER_PATH"
 
+      # Existing goldens: matching tests pass, mismatches are either credited
+      # to an output-changing commit (new golden) or fail, missing ones are
+      # created. Checksums are taken so new AND modified files can be listed.
+      - name: Seed golden dir with existing goldens
+        run: |
+          set -euo pipefail
+          tar -xzf assets/goldens-linux.tar.gz -C "$GOLDEN_DIR"
+          (cd "$GOLDEN_DIR" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) \
+            > "$RUNNER_TEMP/golden-before.sha"
+          echo "[OK] $(wc -l < "$RUNNER_TEMP/golden-before.sha") existing golden files"
+
       - name: Configure conf.py
         run: |
           set -euo pipefail
@@ -1018,7 +1054,6 @@ jobs:
             --break-system-packages
 
       # Download all Linux build artifacts from THIS workflow run.
-      # No gh CLI is required.
       - name: Download Linux build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -1061,6 +1096,8 @@ jobs:
             [gccmain12_debug]="gccmain12_debug"
             [gcc-multilib]="gcc-multilib"
           )
+
+          FAILED=()
 
           for build in "${!BUILD_ARTIFACT[@]}"; do
 
@@ -1119,22 +1156,34 @@ jobs:
                 --no-make \
                 --no-bench
             ) || {
-              echo "::warning::smoke-test.py reported issues for $build"
-              echo "::warning::Check harness logs. Goldens may still have been written."
+              echo "::warning::smoke-test.py reported failures for $build (mismatch not credited to any output-changing commit?). Check harness logs."
+              FAILED+=("$build")
             }
 
           done
+
+          if [ ${#FAILED[@]} -gt 0 ]; then
+            echo "::warning::Builds with smoke-test failures: ${FAILED[*]}"
+          fi
 
       - name: Package goldens-linux.tar.gz
         run: |
           set -euo pipefail
 
-          COUNT=$(find "$GOLDEN_DIR" -type f | wc -l)
+          (cd "$GOLDEN_DIR" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) \
+            > golden-after.sha
 
-          echo "[INFO] $COUNT golden files generated"
+          # Lines only in "after" = new or modified golden files.
+          # sha256sum line = 64 hex chars + 2 spaces + path, so path starts at col 67.
+          comm -13 <(sort "$RUNNER_TEMP/golden-before.sha") <(sort golden-after.sha) \
+            | cut -c67- > changed-goldens-linux.txt
 
-          if [ "$COUNT" -eq 0 ]; then
-            echo "::error::No golden files were generated"
+          echo "[INFO] Before: $(wc -l < "$RUNNER_TEMP/golden-before.sha")  After: $(wc -l < golden-after.sha)  New/changed: $(wc -l < changed-goldens-linux.txt)"
+          echo "=== New/changed golden files ==="
+          cat changed-goldens-linux.txt
+
+          if [ ! -s golden-after.sha ]; then
+            echo "::error::Golden directory is empty"
             exit 1
           fi
 
@@ -1148,7 +1197,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: goldens-linux
-          path: goldens-linux.tar.gz
+          path: |
+            goldens-linux.tar.gz
+            changed-goldens-linux.txt
           retention-days: 14
 
       - name: Upload harness logs
@@ -1227,7 +1278,7 @@ jobs:
             "$TEMP_DIR" \
             "$COREDUMP_DIR"
 
-          echo "[OK] Golden directory created."
+          echo "[OK] Directories created."
 
       - name: Clone test-harness
         run: |
@@ -1334,6 +1385,18 @@ jobs:
             "conf.tar.gz" \
             "/tmp/conf"
 
+      # Existing goldens: matching tests pass, mismatches are either credited
+      # to an output-changing commit (new golden) or fail, missing ones are
+      # created. Checksums are taken so new AND modified files can be listed.
+      - name: Seed golden dir with existing goldens
+        run: |
+          set -euo pipefail
+          G=$(cygpath -u "$GOLDEN_DIR")
+          tar -xzf assets/goldens-windows.tar.gz -C "$G"
+          (cd "$G" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) \
+            > "$RUNNER_TEMP/golden-before.sha"
+          echo "[OK] $(wc -l < "$RUNNER_TEMP/golden-before.sha") existing golden files"
+
       - name: Configure conf.py
         run: |
           set -euo pipefail
@@ -1439,7 +1502,7 @@ jobs:
             [vc17_64_multilib]="golden-x265-windows-multilib"
           )
 
-          WIN_SMOKE_TESTS_FILE=$(cygpath -m "$SMOKE_TESTS_FILE")
+          FAILED=()
 
           for build in "${!BUILD_ARTIFACT[@]}"; do
 
@@ -1503,28 +1566,42 @@ jobs:
                 --no-make \
                 --no-bench
             ) || {
-              echo "::warning::smoke-test.py reported issues for $build"
-              echo "::warning::Check harness logs. Goldens may still have been written."
+              echo "::warning::smoke-test.py reported failures for $build (mismatch not credited to any output-changing commit?). Check harness logs."
+              FAILED+=("$build")
             }
 
           done
+
+          if [ ${#FAILED[@]} -gt 0 ]; then
+            echo "::warning::Builds with smoke-test failures: ${FAILED[*]}"
+          fi
 
       - name: Package goldens-windows.tar.gz
         run: |
           set -euo pipefail
 
-          COUNT=$(find "$GOLDEN_DIR" -type f | wc -l)
+          G=$(cygpath -u "$GOLDEN_DIR")
 
-          echo "[INFO] $COUNT golden files generated"
+          (cd "$G" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) \
+            > golden-after.sha
 
-          if [ "$COUNT" -eq 0 ]; then
-            echo "::error::No golden files were generated"
+          # Lines only in "after" = new or modified golden files.
+          # sha256sum line = 64 hex chars + 2 spaces + path, so path starts at col 67.
+          comm -13 <(sort "$RUNNER_TEMP/golden-before.sha") <(sort golden-after.sha) \
+            | cut -c67- > changed-goldens-windows.txt
+
+          echo "[INFO] Before: $(wc -l < "$RUNNER_TEMP/golden-before.sha")  After: $(wc -l < golden-after.sha)  New/changed: $(wc -l < changed-goldens-windows.txt)"
+          echo "=== New/changed golden files ==="
+          cat changed-goldens-windows.txt
+
+          if [ ! -s golden-after.sha ]; then
+            echo "::error::Golden directory is empty"
             exit 1
           fi
 
           tar -czf \
             goldens-windows.tar.gz \
-            -C "$GOLDEN_DIR" .
+            -C "$G" .
 
           ls -lh goldens-windows.tar.gz
 
@@ -1532,7 +1609,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: goldens-windows
-          path: goldens-windows.tar.gz
+          path: |
+            goldens-windows.tar.gz
+            changed-goldens-windows.txt
           retention-days: 14
 
       - name: Upload harness logs
