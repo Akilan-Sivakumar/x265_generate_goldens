@@ -1,11 +1,11 @@
 name: X265 Golden Regeneration
 
 # Manually triggered. Builds x265 at a pinned commit, seeds the golden
-# directory with the CURRENT release goldens, and runs the smoke-test
-# harness (cloned as-is):
+# directory with the CURRENT release goldens, applies the local harness
+# patches, and runs the smoke-test harness:
 #   - existing golden that matches          -> test passes, golden unchanged
 #   - mismatch credited to an output-changing
-#     commit in the harness list            -> new golden written
+#     commit in the (patched) harness list  -> new golden written
 #   - mismatch with no commit taking credit -> test fails, old golden kept
 #   - no golden yet                          -> golden created
 # The result is packaged as goldens-linux.tar.gz / goldens-windows.tar.gz,
@@ -45,7 +45,7 @@ defaults:
 jobs:
 
   # ───────────────────────────────────────────────────────────────────────
-  # Prepare smoke-test assets and existing goldens.
+  # Prepare smoke-test assets, existing goldens and encrypted harness patches.
   # ───────────────────────────────────────────────────────────────────────
   prep-assets:
     name: "Prepare Assets"
@@ -65,7 +65,7 @@ jobs:
           mkdir -p assets
           BASE_URL="https://github.com/${ASSETS_REPO}/releases/latest/download"
 
-          for f in videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz goldens-linux.tar.gz goldens-windows.tar.gz; do
+          for f in videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz goldens-linux.tar.gz goldens-windows.tar.gz harness-patches.tar.gz.gpg; do
             echo "=== Downloading $f ==="
             curl -fSL --retry 5 --retry-delay 5 --retry-all-errors -C - \
               -o "assets/$f" "$BASE_URL/$f"
@@ -88,7 +88,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: golden-gen-assets
-          path: assets/*.tar.gz
+          path: |
+            assets/*.tar.gz
+            assets/*.gpg
           retention-days: 1
 
 
@@ -556,7 +558,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\8bit -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\8bit --config ${{ matrix.config }} -j"
+          cmd /c ""$vcvars" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\8bit -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\8bit --config ${{ matrix.config }} -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\8bit\${{ matrix.config }}\x265.exe" --version
@@ -573,7 +575,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\10bit -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\10bit --config ${{ matrix.config }} -j"
+          cmd /c ""$vcvars" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\10bit -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\10bit --config ${{ matrix.config }} -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\10bit\${{ matrix.config }}\x265.exe" --version
@@ -590,7 +592,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\12bit -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\12bit --config ${{ matrix.config }} -j"
+          cmd /c ""$vcvars" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\12bit -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\12bit --config ${{ matrix.config }} -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\12bit\${{ matrix.config }}\x265.exe" --version
@@ -607,7 +609,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\12bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\12bit --config Release -j"
+          cmd /c ""$vcvars" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\12bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\12bit --config Release -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build multilib 10-bit component
@@ -622,7 +624,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\10bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\10bit --config Release -j"
+          cmd /c ""$vcvars" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\10bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\10bit --config Release -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload 8-bit artifact
@@ -796,7 +798,7 @@ jobs:
           set(LINKED_12BIT ON CACHE BOOL "" FORCE)
           "@ | Set-Content $cacheFile
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\8bit -C build\multilib\8bit\init.cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=ON -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\8bit --config Release -j"
+          cmd /c ""$vcvars" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\8bit -C build\multilib\8bit\init.cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=ON -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\8bit --config Release -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\multilib\8bit\Release\x265.exe" --version
@@ -912,6 +914,36 @@ jobs:
         with:
           name: golden-gen-assets
           path: assets
+
+      - name: Decrypt harness patches
+        env:
+          PASSPHRASE: ${{ secrets.HARNESS_PATCHES_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p harness-patches
+          gpg --batch --yes --quiet --pinentry-mode loopback \
+              --passphrase "$PASSPHRASE" \
+              -o harness-patches.tar.gz -d assets/harness-patches.tar.gz.gpg
+          tar -xzf harness-patches.tar.gz -C harness-patches
+          rm -f harness-patches.tar.gz assets/harness-patches.tar.gz.gpg
+          echo "[OK] $(ls harness-patches/*.patch | wc -l) patches:"
+          ls harness-patches
+
+      - name: Apply harness patches
+        run: |
+          set -euo pipefail
+          git -C "$HARNESS_DIR" config user.name  "ci"
+          git -C "$HARNESS_DIR" config user.email "ci@localhost"
+          for p in $(ls harness-patches/*.patch | sort); do
+            echo "=== Applying $p ==="
+            if ! git -C "$HARNESS_DIR" am --3way "$(pwd)/$p"; then
+              echo "::error::Patch failed: $p"
+              git -C "$HARNESS_DIR" am --abort || true
+              exit 1
+            fi
+          done
+          echo "[OK] Patched harness:"
+          git -C "$HARNESS_DIR" log --oneline -14
 
       - name: Extract assets
         run: |
@@ -1284,6 +1316,36 @@ jobs:
         with:
           name: golden-gen-assets
           path: assets
+
+      - name: Decrypt harness patches
+        env:
+          PASSPHRASE: ${{ secrets.HARNESS_PATCHES_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p harness-patches
+          gpg --batch --yes --quiet --pinentry-mode loopback \
+              --passphrase "$PASSPHRASE" \
+              -o harness-patches.tar.gz -d assets/harness-patches.tar.gz.gpg
+          tar -xzf harness-patches.tar.gz -C harness-patches
+          rm -f harness-patches.tar.gz assets/harness-patches.tar.gz.gpg
+          echo "[OK] $(ls harness-patches/*.patch | wc -l) patches:"
+          ls harness-patches
+
+      - name: Apply harness patches
+        run: |
+          set -euo pipefail
+          git -C "$HARNESS_DIR" config user.name  "ci"
+          git -C "$HARNESS_DIR" config user.email "ci@localhost"
+          for p in $(ls harness-patches/*.patch | sort); do
+            echo "=== Applying $p ==="
+            if ! git -C "$HARNESS_DIR" am --3way "$(pwd)/$p"; then
+              echo "::error::Patch failed: $p"
+              git -C "$HARNESS_DIR" am --abort || true
+              exit 1
+            fi
+          done
+          echo "[OK] Patched harness:"
+          git -C "$HARNESS_DIR" log --oneline -14
 
       - name: Extract assets
         run: |
