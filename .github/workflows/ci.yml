@@ -1,13 +1,14 @@
 name: X265 Golden Regeneration
 
-# Manually triggered. Builds x265 at a pinned commit, seeds the golden
-# directory with the CURRENT release goldens, applies the local harness
-# patches, and runs the smoke-test harness:
-#   - existing golden that matches          -> test passes, golden unchanged
-#   - mismatch credited to an output-changing
-#     commit in the (patched) harness list  -> new golden written
-#   - mismatch with no commit taking credit -> test fails, old golden kept
-#   - no golden yet                          -> golden created
+# Manually triggered. Builds x265 at a pinned commit and runs the smoke-test
+# harness (all harness changes are already in the test-harness repo).
+#   golden_mode = with-goldens:
+#     - existing golden that matches                   -> test passes, golden unchanged
+#     - mismatch credited to an output-changing commit -> new golden written
+#     - mismatch with no commit taking credit          -> test fails, old golden kept
+#     - no golden yet                                  -> golden created
+#   golden_mode = without-goldens:
+#     - golden folder starts empty, so every test creates its golden
 # The result is packaged as goldens-linux.tar.gz / goldens-windows.tar.gz,
 # together with a list of golden files that are new or changed.
 
@@ -17,7 +18,7 @@ on:
       commit_sha:
         description: "x265 commit SHA to build and generate goldens from"
         required: true
-        default: "6fabdd5744a818d0caa7557d21a20b2458ec3ddf"
+        default: "edd3f8faf395edbe6f54489182ba65c3f10bd837"
       platforms:
         description: "Which platform(s) to regenerate"
         required: true
@@ -27,6 +28,14 @@ on:
           - both
           - linux
           - windows
+      golden_mode:
+        description: "with-goldens = seed with current release goldens; without-goldens = start from an empty golden folder"
+        required: true
+        default: "with-goldens"
+        type: choice
+        options:
+          - with-goldens
+          - without-goldens
 
 permissions:
   contents: read
@@ -34,6 +43,7 @@ permissions:
 env:
   DEBIAN_FRONTEND: noninteractive
   X265_COMMIT: ${{ github.event.inputs.commit_sha }}
+  GOLDEN_MODE: ${{ github.event.inputs.golden_mode }}
   # CMake 4.5 (windows-2025 image) breaks NASM flags on x265 commits older
   # than this fix. It is a CMake-only change, applied without committing.
   NASM_FIX: d0420c7d9e3ff6a51170824e9f02ed70d1a5c7d5
@@ -45,7 +55,7 @@ defaults:
 jobs:
 
   # ───────────────────────────────────────────────────────────────────────
-  # Prepare smoke-test assets, existing goldens and encrypted harness patches.
+  # Prepare smoke-test assets (and existing goldens when requested).
   # ───────────────────────────────────────────────────────────────────────
   prep-assets:
     name: "Prepare Assets"
@@ -56,16 +66,23 @@ jobs:
       contents: read
 
     env:
-      ASSETS_REPO: "Akilan-Sivakumar/x265_CI_test_assets"
+      ASSETS_REPO: "Multicorewareinc/x265-test-assets"
 
     steps:
-      - name: "Download smoke assets and existing goldens from release"
+      - name: "Download smoke assets (and existing goldens if requested)"
         run: |
           set -euo pipefail
           mkdir -p assets
           BASE_URL="https://github.com/${ASSETS_REPO}/releases/latest/download"
 
-          for f in videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz goldens-linux.tar.gz goldens-windows.tar.gz harness-patches.tar.gz.gpg; do
+          FILES=(videos.tar.gz decoders-linux.tar.gz decoders-windows.tar.gz conf.tar.gz smoke-tests.tar.gz)
+          if [ "$GOLDEN_MODE" = "with-goldens" ]; then
+            FILES+=(goldens-linux.tar.gz goldens-windows.tar.gz)
+          else
+            echo "[INFO] golden_mode=$GOLDEN_MODE -> not downloading existing goldens"
+          fi
+
+          for f in "${FILES[@]}"; do
             echo "=== Downloading $f ==="
             curl -fSL --retry 5 --retry-delay 5 --retry-all-errors -C - \
               -o "assets/$f" "$BASE_URL/$f"
@@ -78,19 +95,18 @@ jobs:
           for f in assets/*.tar.gz; do
             gzip -t "$f"
           done
-          echo "=== goldens-linux.tar.gz (first entries) ==="
-          tar -tzf assets/goldens-linux.tar.gz | head -5 || true
-          echo "=== goldens-windows.tar.gz (first entries) ==="
-          tar -tzf assets/goldens-windows.tar.gz | head -5 || true
+          for g in assets/goldens-*.tar.gz; do
+            [ -f "$g" ] || continue
+            echo "=== $g (first entries) ==="
+            tar -tzf "$g" | head -5 || true
+          done
           ls -lh assets/
 
       - name: Upload assets artifact
         uses: actions/upload-artifact@v7
         with:
           name: golden-gen-assets
-          path: |
-            assets/*.tar.gz
-            assets/*.gpg
+          path: assets/*.tar.gz
           retention-days: 1
 
 
@@ -182,6 +198,8 @@ jobs:
             -DENABLE_SHARED=OFF \
             -DENABLE_CLI=ON \
             -DENABLE_ASSEMBLY=ON \
+            -DENABLE_TESTS=ON \
+            -DWARNINGS_AS_ERRORS=ON \
             -DCHECKED_BUILD=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -207,6 +225,8 @@ jobs:
             -DENABLE_SHARED=OFF \
             -DENABLE_CLI=ON \
             -DENABLE_ASSEMBLY=ON \
+            -DENABLE_TESTS=ON \
+            -DWARNINGS_AS_ERRORS=ON \
             -DCHECKED_BUILD=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -233,6 +253,8 @@ jobs:
             -DENABLE_SHARED=OFF \
             -DENABLE_CLI=ON \
             -DENABLE_ASSEMBLY=ON \
+            -DENABLE_TESTS=ON \
+            -DWARNINGS_AS_ERRORS=ON \
             -DCHECKED_BUILD=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -260,6 +282,7 @@ jobs:
             -DENABLE_CLI=OFF \
             -DEXPORT_C_API=OFF \
             -DENABLE_ASSEMBLY=ON \
+            -DWARNINGS_AS_ERRORS=ON \
             -DCHECKED_BUILD=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -283,6 +306,7 @@ jobs:
             -DENABLE_CLI=OFF \
             -DEXPORT_C_API=OFF \
             -DENABLE_ASSEMBLY=ON \
+            -DWARNINGS_AS_ERRORS=ON \
             -DCHECKED_BUILD=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -397,11 +421,12 @@ jobs:
             -DENABLE_SHARED=ON \
             -DENABLE_CLI=ON \
             -DENABLE_ASSEMBLY=ON \
-            -DCHECKED_BUILD=ON \
             -DEXTRA_LIB="x265_main10.a;x265_main12.a" \
             -DEXTRA_LINK_FLAGS="-L." \
             -DLINKED_10BIT=ON \
             -DLINKED_12BIT=ON \
+            -DWARNINGS_AS_ERRORS=ON \
+            -DCHECKED_BUILD=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
@@ -558,7 +583,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\8bit -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\8bit --config ${{ matrix.config }} -j"
+          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\8bit -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DENABLE_TESTS=ON -DWARNINGS_AS_ERRORS=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\8bit --config ${{ matrix.config }} -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\8bit\${{ matrix.config }}\x265.exe" --version
@@ -575,7 +600,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\10bit -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\10bit --config ${{ matrix.config }} -j"
+          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\10bit -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DENABLE_TESTS=ON -DWARNINGS_AS_ERRORS=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\10bit --config ${{ matrix.config }} -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\10bit\${{ matrix.config }}\x265.exe" --version
@@ -592,7 +617,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\12bit -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\12bit --config ${{ matrix.config }} -j"
+          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\12bit -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DENABLE_TESTS=ON -DWARNINGS_AS_ERRORS=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\12bit --config ${{ matrix.config }} -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\12bit\${{ matrix.config }}\x265.exe" --version
@@ -609,7 +634,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\12bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\12bit --config Release -j"
+          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\12bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DWARNINGS_AS_ERRORS=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\12bit --config Release -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build multilib 10-bit component
@@ -624,7 +649,7 @@ jobs:
 
           $vcvars = "$vsPath\VC\Auxiliary\Build\vcvars64.bat"
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\10bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\10bit --config Release -j"
+          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\10bit -DCMAKE_BUILD_TYPE=Release -DHIGH_BIT_DEPTH=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DEXPORT_C_API=OFF -DENABLE_ASSEMBLY=ON -DWARNINGS_AS_ERRORS=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\10bit --config Release -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload 8-bit artifact
@@ -798,7 +823,7 @@ jobs:
           set(LINKED_12BIT ON CACHE BOOL "" FORCE)
           "@ | Set-Content $cacheFile
 
-          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\8bit -C build\multilib\8bit\init.cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=ON -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\8bit --config Release -j"
+          cmd /c "`"$vcvars`" && set PATH=$nasmPath;%PATH% && cmake -S source -B build\multilib\8bit -C build\multilib\8bit\init.cmake -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=ON -DENABLE_CLI=ON -DENABLE_ASSEMBLY=ON -DWARNINGS_AS_ERRORS=ON -DCHECKED_BUILD=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build build\multilib\8bit --config Release -j"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "build\multilib\8bit\Release\x265.exe" --version
@@ -864,6 +889,7 @@ jobs:
           fi
 
           echo "[OK] Commit SHA: $X265_COMMIT"
+          echo "[OK] Golden mode: $GOLDEN_MODE"
 
       - name: Create directories
         run: |
@@ -884,6 +910,9 @@ jobs:
           git clone \
             "${{ secrets.HARNESS_REPO_URL }}" \
             "$HARNESS_DIR"
+
+          echo "[OK] Harness commit:"
+          git -C "$HARNESS_DIR" log --oneline -1
 
       - name: Clone x265 and checkout pinned commit
         run: |
@@ -915,36 +944,6 @@ jobs:
           name: golden-gen-assets
           path: assets
 
-      - name: Decrypt harness patches
-        env:
-          PASSPHRASE: ${{ secrets.HARNESS_PATCHES_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          mkdir -p harness-patches
-          gpg --batch --yes --quiet --pinentry-mode loopback \
-              --passphrase "$PASSPHRASE" \
-              -o harness-patches.tar.gz -d assets/harness-patches.tar.gz.gpg
-          tar -xzf harness-patches.tar.gz -C harness-patches
-          rm -f harness-patches.tar.gz assets/harness-patches.tar.gz.gpg
-          echo "[OK] $(ls harness-patches/*.patch | wc -l) patches:"
-          ls harness-patches
-
-      - name: Apply harness patches
-        run: |
-          set -euo pipefail
-          git -C "$HARNESS_DIR" config user.name  "ci"
-          git -C "$HARNESS_DIR" config user.email "ci@localhost"
-          for p in $(ls harness-patches/*.patch | sort); do
-            echo "=== Applying $p ==="
-            if ! git -C "$HARNESS_DIR" am --3way "$(pwd)/$p"; then
-              echo "::error::Patch failed: $p"
-              git -C "$HARNESS_DIR" am --abort || true
-              exit 1
-            fi
-          done
-          echo "[OK] Patched harness:"
-          git -C "$HARNESS_DIR" log --oneline -14
-
       - name: Extract assets
         run: |
           set -euo pipefail
@@ -971,13 +970,20 @@ jobs:
 
           chmod +x "$DECODER_PATH"
 
-      # Existing goldens: matching tests pass, mismatches are either credited
-      # to an output-changing commit (new golden) or fail, missing ones are
-      # created. Checksums are taken so new AND modified files can be listed.
-      - name: Seed golden dir with existing goldens
+      # with-goldens:    seed with the current release goldens. Matching tests
+      #                  pass, mismatches are either credited to an
+      #                  output-changing commit (new golden) or fail, missing
+      #                  ones are created.
+      # without-goldens: golden dir stays empty, every test creates its golden.
+      # Checksums are taken so new AND modified files can be listed.
+      - name: Seed golden dir (mode = ${{ env.GOLDEN_MODE }})
         run: |
           set -euo pipefail
-          tar -xzf assets/goldens-linux.tar.gz -C "$GOLDEN_DIR"
+          if [ "$GOLDEN_MODE" = "with-goldens" ]; then
+            tar -xzf assets/goldens-linux.tar.gz -C "$GOLDEN_DIR"
+          else
+            echo "[INFO] without-goldens: golden dir left empty"
+          fi
           (cd "$GOLDEN_DIR" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) \
             > "$RUNNER_TEMP/golden-before.sha"
           echo "[OK] $(wc -l < "$RUNNER_TEMP/golden-before.sha") existing golden files"
@@ -1178,7 +1184,7 @@ jobs:
           comm -13 <(sort "$RUNNER_TEMP/golden-before.sha") <(sort golden-after.sha) \
             | cut -c67- > changed-goldens-linux.txt
 
-          echo "[INFO] Before: $(wc -l < "$RUNNER_TEMP/golden-before.sha")  After: $(wc -l < golden-after.sha)  New/changed: $(wc -l < changed-goldens-linux.txt)"
+          echo "[INFO] Mode: $GOLDEN_MODE  Before: $(wc -l < "$RUNNER_TEMP/golden-before.sha")  After: $(wc -l < golden-after.sha)  New/changed: $(wc -l < changed-goldens-linux.txt)"
           echo "=== New/changed golden files ==="
           cat changed-goldens-linux.txt
 
@@ -1267,6 +1273,7 @@ jobs:
           fi
 
           echo "[OK] Commit SHA: $X265_COMMIT"
+          echo "[OK] Golden mode: $GOLDEN_MODE"
 
       - name: Create directories
         run: |
@@ -1286,6 +1293,9 @@ jobs:
           git clone -c core.autocrlf=false \
             "${{ secrets.HARNESS_REPO_URL }}" \
             "$HARNESS_DIR"
+
+          echo "[OK] Harness commit:"
+          git -C "$HARNESS_DIR" log --oneline -1
 
       - name: Clone x265 and checkout pinned commit
         run: |
@@ -1316,36 +1326,6 @@ jobs:
         with:
           name: golden-gen-assets
           path: assets
-
-      - name: Decrypt harness patches
-        env:
-          PASSPHRASE: ${{ secrets.HARNESS_PATCHES_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          mkdir -p harness-patches
-          gpg --batch --yes --quiet --pinentry-mode loopback \
-              --passphrase "$PASSPHRASE" \
-              -o harness-patches.tar.gz -d assets/harness-patches.tar.gz.gpg
-          tar -xzf harness-patches.tar.gz -C harness-patches
-          rm -f harness-patches.tar.gz assets/harness-patches.tar.gz.gpg
-          echo "[OK] $(ls harness-patches/*.patch | wc -l) patches:"
-          ls harness-patches
-
-      - name: Apply harness patches
-        run: |
-          set -euo pipefail
-          git -C "$HARNESS_DIR" config user.name  "ci"
-          git -C "$HARNESS_DIR" config user.email "ci@localhost"
-          for p in $(ls harness-patches/*.patch | sort); do
-            echo "=== Applying $p ==="
-            if ! git -C "$HARNESS_DIR" am --3way "$(pwd)/$p"; then
-              echo "::error::Patch failed: $p"
-              git -C "$HARNESS_DIR" am --abort || true
-              exit 1
-            fi
-          done
-          echo "[OK] Patched harness:"
-          git -C "$HARNESS_DIR" log --oneline -14
 
       - name: Extract assets
         run: |
@@ -1385,14 +1365,21 @@ jobs:
             "conf.tar.gz" \
             "/tmp/conf"
 
-      # Existing goldens: matching tests pass, mismatches are either credited
-      # to an output-changing commit (new golden) or fail, missing ones are
-      # created. Checksums are taken so new AND modified files can be listed.
-      - name: Seed golden dir with existing goldens
+      # with-goldens:    seed with the current release goldens. Matching tests
+      #                  pass, mismatches are either credited to an
+      #                  output-changing commit (new golden) or fail, missing
+      #                  ones are created.
+      # without-goldens: golden dir stays empty, every test creates its golden.
+      # Checksums are taken so new AND modified files can be listed.
+      - name: Seed golden dir (mode = ${{ env.GOLDEN_MODE }})
         run: |
           set -euo pipefail
           G=$(cygpath -u "$GOLDEN_DIR")
-          tar -xzf assets/goldens-windows.tar.gz -C "$G"
+          if [ "$GOLDEN_MODE" = "with-goldens" ]; then
+            tar -xzf assets/goldens-windows.tar.gz -C "$G"
+          else
+            echo "[INFO] without-goldens: golden dir left empty"
+          fi
           (cd "$G" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) \
             > "$RUNNER_TEMP/golden-before.sha"
           echo "[OK] $(wc -l < "$RUNNER_TEMP/golden-before.sha") existing golden files"
@@ -1590,7 +1577,7 @@ jobs:
           comm -13 <(sort "$RUNNER_TEMP/golden-before.sha") <(sort golden-after.sha) \
             | cut -c67- > changed-goldens-windows.txt
 
-          echo "[INFO] Before: $(wc -l < "$RUNNER_TEMP/golden-before.sha")  After: $(wc -l < golden-after.sha)  New/changed: $(wc -l < changed-goldens-windows.txt)"
+          echo "[INFO] Mode: $GOLDEN_MODE  Before: $(wc -l < "$RUNNER_TEMP/golden-before.sha")  After: $(wc -l < golden-after.sha)  New/changed: $(wc -l < changed-goldens-windows.txt)"
           echo "=== New/changed golden files ==="
           cat changed-goldens-windows.txt
 
