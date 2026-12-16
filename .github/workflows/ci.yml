@@ -66,7 +66,7 @@ jobs:
       contents: read
 
     env:
-      ASSETS_REPO: "Akilan-Sivakumar/x265-test-assets"
+      ASSETS_REPO: "Akilan-Sivakumar/x265_CI_test_assets"
 
     steps:
       - name: "Download smoke assets (and existing goldens if requested)"
